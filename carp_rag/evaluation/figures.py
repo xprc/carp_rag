@@ -1,20 +1,14 @@
-"""Generate revised, audit-verified ACL publication figures strictly from outputs/revision_e0_e3_e5b_results.json."""
+"""Generate all four ACL publication figures (PDF + PNG) strictly from outputs/paper_results.json."""
 
 import json
 from pathlib import Path
+from typing import Dict, List
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.patches import FancyBboxPatch
 import numpy as np
-
-ROOT = Path(__file__).resolve().parent.parent
-REV_PATH = ROOT / "outputs/revision_e0_e3_e5b_results.json"
-OUT_DIR = ROOT / "outputs/figures_pdf"
-PNG_DIR = ROOT / "outputs/figures_png"
-OUT_DIR.mkdir(parents=True, exist_ok=True)
-PNG_DIR.mkdir(parents=True, exist_ok=True)
 
 C_NAVY = "#1B4F72"
 C_BLUE = "#2E86C1"
@@ -26,38 +20,40 @@ C_SLATE = "#5D6D7E"
 C_GRAY = "#B2BABB"
 C_GRID = "#DCE1E7"
 
-plt.rcParams.update({
-    "font.family": "serif",
-    "font.serif": ["DejaVu Serif", "Times New Roman", "Times"],
-    "mathtext.fontset": "stix",
-    "font.size": 8.5,
-    "axes.titlesize": 9.1,
-    "axes.titleweight": "bold",
-    "axes.labelsize": 8.4,
-    "xtick.labelsize": 7.7,
-    "ytick.labelsize": 7.7,
-    "legend.fontsize": 7.1,
-    "axes.edgecolor": "#444444",
-    "axes.linewidth": 0.7,
-    "pdf.fonttype": 42,
-    "ps.fonttype": 42,
-})
+
+def _apply_style() -> None:
+    plt.rcParams.update({
+        "font.family": "serif",
+        "font.serif": ["DejaVu Serif", "Times New Roman", "Times"],
+        "mathtext.fontset": "stix",
+        "font.size": 8.5,
+        "axes.titlesize": 9.1,
+        "axes.titleweight": "bold",
+        "axes.labelsize": 8.4,
+        "xtick.labelsize": 7.7,
+        "ytick.labelsize": 7.7,
+        "legend.fontsize": 7.1,
+        "axes.edgecolor": "#444444",
+        "axes.linewidth": 0.7,
+        "pdf.fonttype": 42,
+        "ps.fonttype": 42,
+    })
 
 
-def save_fig(fig, stem: str) -> None:
-    fig.savefig(OUT_DIR / f"{stem}.pdf", bbox_inches="tight", pad_inches=0.05)
-    fig.savefig(PNG_DIR / f"{stem}.png", dpi=260, bbox_inches="tight", pad_inches=0.05)
+def _save_fig(fig, out_dir: Path, stem: str) -> List[str]:
+    pdf_path = out_dir / f"{stem}.pdf"
+    png_path = out_dir / f"{stem}.png"
+    fig.savefig(pdf_path, bbox_inches="tight", pad_inches=0.05)
+    fig.savefig(png_path, dpi=260, bbox_inches="tight", pad_inches=0.05)
     plt.close(fig)
+    return [str(pdf_path), str(png_path)]
 
 
-# =============================================================================
-# FIGURE 1: 5-Way Oracle Breakdown (Tie/Zero Disaggregated) + Parallel Architecture
-# =============================================================================
-def make_fig1(rev: dict) -> None:
+def _make_fig1(rev: Dict, out_dir: Path) -> List[str]:
     fig = plt.figure(figsize=(12.2, 3.95))
     gs = fig.add_gridspec(1, 2, width_ratios=[1.02, 1.68], wspace=0.14)
 
-    # --- (a) 5-Way Oracle Breakdown ---
+    # (a) 5-Way Ex-Post Oracle Breakdown
     ax = fig.add_subplot(gs[0, 0])
     rows_spec = [
         ("Gemma: Syn (264)", "gemma4_12b", "summary"),
@@ -77,12 +73,7 @@ def make_fig1(rev: dict) -> None:
         p_tie.append(st["pos_ties_pct"])
         a_zero.append(st["all_zero_pct"])
 
-    s_m1 = np.array(s_m1)
-    s_m2 = np.array(s_m2)
-    s_m3 = np.array(s_m3)
-    p_tie = np.array(p_tie)
-    a_zero = np.array(a_zero)
-
+    s_m1, s_m2, s_m3, p_tie, a_zero = map(np.array, (s_m1, s_m2, s_m3, p_tie, a_zero))
     y = np.arange(len(labels))
     h = 0.60
     ax.barh(y, s_m1, height=h, color=C_BLUE, edgecolor="white", lw=0.5, label=r"Strict $m_1$")
@@ -101,8 +92,10 @@ def make_fig1(rev: dict) -> None:
     for arr, left, col in segs:
         for i in range(len(labels)):
             if arr[i] >= 12.5:
-                ax.text(left[i] + arr[i] / 2.0, y[i], f"{arr[i]:.1f}%", va="center", ha="center",
-                        color=col, fontsize=6.5, fontweight="bold")
+                ax.text(
+                    left[i] + arr[i] / 2.0, y[i], f"{arr[i]:.1f}%",
+                    va="center", ha="center", color=col, fontsize=6.5, fontweight="bold",
+                )
 
     ax.set_yticks(y)
     ax.set_yticklabels(labels, fontsize=7.2)
@@ -112,8 +105,10 @@ def make_fig1(rev: dict) -> None:
     ax.set_title("(a) 5-Way Ex-Post Oracle Breakdown (N=1,546)", pad=6)
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.48, -0.19), ncol=3, frameon=False,
-              handlelength=0.95, columnspacing=0.7, fontsize=6.7)
+    ax.legend(
+        loc="upper center", bbox_to_anchor=(0.48, -0.19), ncol=3, frameon=False,
+        handlelength=0.95, columnspacing=0.7, fontsize=6.7,
+    )
 
     q_hz = rev["stage2"]["qwen35_9b"]["oracle_tie_breakdown"]["by_class"]["multi_hop"]["all_zero_pct"]
     g_hz = rev["stage2"]["gemma4_12b"]["oracle_tie_breakdown"]["by_class"]["multi_hop"]["all_zero_pct"]
@@ -126,7 +121,7 @@ def make_fig1(rev: dict) -> None:
         ha="left", va="center",
     )
 
-    # --- (b) Accurate Parallel Two-Stage Architecture ---
+    # (b) Parallel Two-Stage Architecture
     ax2 = fig.add_subplot(gs[0, 1])
     ax2.set_xlim(0, 11.65)
     ax2.set_ylim(0, 5.0)
@@ -134,73 +129,88 @@ def make_fig1(rev: dict) -> None:
     ax2.set_title("(b) Parallel Two-Stage CARP-RAG Dataflow (Pre-Generation CPU Routing)", pad=6)
 
     def draw_box(x, y, w, h, title, body, fc, ec, title_c="white", body_c="#1B2631", header_h=0.45, body_fs=6.4):
-        outer = FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.04,rounding_size=0.12",
-                               facecolor=fc, edgecolor=ec, lw=1.05)
+        outer = FancyBboxPatch(
+            (x, y), w, h, boxstyle="round,pad=0.04,rounding_size=0.12",
+            facecolor=fc, edgecolor=ec, lw=1.05,
+        )
         ax2.add_patch(outer)
-        hdr = FancyBboxPatch((x, y + h - header_h), w, header_h, boxstyle="round,pad=0.04,rounding_size=0.10",
-                             facecolor=ec, edgecolor=ec, lw=0.8)
+        hdr = FancyBboxPatch(
+            (x, y + h - header_h), w, header_h, boxstyle="round,pad=0.04,rounding_size=0.10",
+            facecolor=ec, edgecolor=ec, lw=0.8,
+        )
         ax2.add_patch(hdr)
         ax2.text(x + w / 2, y + h - header_h / 2, title, ha="center", va="center",
                  color=title_c, fontsize=6.15, fontweight="bold")
         ax2.text(x + w / 2, y + (h - header_h) / 2, body, ha="center", va="center",
                  color=body_c, fontsize=body_fs, linespacing=1.28)
 
-    draw_box(0.08, 2.55, 2.24, 2.15, "Query & CSR Index",
-             "Query $u$ (known domain $c$)\nfloat32 CSR $\\mathbf{M}_c, \\mathbf{M}_c^\\top$\n44.03 MiB matrices\n(483.1 MiB proc. RSS)\nCPU-only front-end",
-             "#EBF5FB", C_NAVY, body_fs=6.15)
+    csr_mib = rev.get("cpu_latency_breakdown", {}).get("csr_memory", {}).get("total_csr_mib", 44.03)
+    draw_box(
+        0.08, 2.55, 2.24, 2.15, "Query & CSR Index",
+        f"Query $u$ (known domain $c$)\nfloat32 CSR $\\mathbf{{M}}_c, \\mathbf{{M}}_c^\\top$\n{csr_mib:.2f} MiB matrices\n(483.1 MiB proc. RSS)\nCPU-only front-end",
+        "#EBF5FB", C_NAVY, body_fs=6.15,
+    )
 
-    pill = FancyBboxPatch((0.08, 0.30), 2.24, 1.90, boxstyle="round,pad=0.04,rounding_size=0.12",
-                          facecolor="#F8F9F9", edgecolor=C_SLATE, lw=0.95, ls="--")
+    pill = FancyBboxPatch(
+        (0.08, 0.30), 2.24, 1.90, boxstyle="round,pad=0.04,rounding_size=0.12",
+        facecolor="#F8F9F9", edgecolor=C_SLATE, lw=0.95, ls="--",
+    )
     ax2.add_patch(pill)
-    ax2.text(1.20, 1.25, "Optional GPU Track\n(+11-D BGE-M3)\n───────────\n8-D Dense Alignment\n+ 3-D Dense OOF\n(71-D separate track)",
-             ha="center", va="center", color="#2C3E50", fontsize=6.05, linespacing=1.25)
+    ax2.text(
+        1.20, 1.25,
+        "Optional GPU Track\n(+11-D BGE-M3)\n───────────\n8-D Dense Alignment\n+ 3-D Dense OOF\n(71-D separate track)",
+        ha="center", va="center", color="#2C3E50", fontsize=6.05, linespacing=1.25,
+    )
 
-    draw_box(2.74, 0.30, 3.68, 4.40, "Shared 60-D Corpus-State Profile",
-             "Shallow Sparse Search (top-$K$, $K=3$)\n"
-             "─────────────────────\n"
-             "• G1 Score Decay & Entropy (17-D)\n"
-             "• G2 IDF Specificity Profile (10-D)\n"
-             "• G3 Query-Term Set-Cover (10-D)\n"
-             "• G4 Top-5 Density & Spread (4-D)\n"
-             "• Domain Corpus Topology (9-D)\n"
-             "• 4-Fold OOF Lex. + Surface (10-D)\n"
-             "[Train-only: OOF lex. & scalers]",
-             "#E8F8F5", C_TEAL, body_fs=6.25)
+    draw_box(
+        2.74, 0.30, 3.68, 4.40, "Shared 60-D Corpus-State Profile",
+        "Shallow Sparse Search (top-$K$, $K=3$)\n"
+        "─────────────────────\n"
+        "• G1 Score Decay & Entropy (17-D)\n"
+        "• G2 IDF Specificity Profile (10-D)\n"
+        "• G3 Query-Term Set-Cover (10-D)\n"
+        "• G4 Top-5 Density & Spread (4-D)\n"
+        "• Domain Corpus Topology (9-D)\n"
+        "• 4-Fold OOF Lex. + Surface (10-D)\n"
+        "[Train-only: OOF lex. & scalers]",
+        "#E8F8F5", C_TEAL, body_fs=6.25,
+    )
 
-    # Parallel Upper Branch: Stage I Diagnostic Classifier
-    draw_box(6.88, 3.05, 4.65, 1.65, "Stage I: Query-Type Classifier (Parallel)",
-             "LightGBM + $\\alpha$-blend with lexical priors\n"
-             "Predicts $c_{\\mathrm{loc}}, c_{\\mathrm{hop}}, c_{\\mathrm{syn}}$ (parallel to Stage II;\n"
-             "discrete label not fed into Stage II regressors)",
-             "#EBF5FB", C_BLUE, body_fs=6.15)
+    draw_box(
+        6.88, 3.05, 4.65, 1.65, "Stage I: Query-Type Classifier (Parallel)",
+        "LightGBM + $\\alpha$-blend with lexical priors\n"
+        "Predicts $c_{\\mathrm{loc}}, c_{\\mathrm{hop}}, c_{\\mathrm{syn}}$ (parallel to Stage II;\n"
+        "discrete label not fed into Stage II regressors)",
+        "#EBF5FB", C_BLUE, body_fs=6.15,
+    )
 
-    # Parallel Lower Branch: Stage II Decoupled Utility & Dispatch
-    draw_box(6.88, 0.30, 4.65, 2.40, "Stage II: Decoupled Utility & Calibration",
-             "Hybrid Heads (0.5 LightGBM + 0.5 RidgeCV)\n"
-             "• 6 heads ($\\gamma=1$) or 9 heads ($\\hat{q}, \\hat{L}_{\\mathrm{in}}, \\hat{L}_{\\mathrm{out}}$)\n"
-             "• Inner-3-fold $\\hat{\\eta}_\\tau$ calibration on realized cost\n"
-             "• Dispatch in $O(|\\mathcal{M}|)$: $\\arg\\max_m [\\hat{q}_{im} - \\eta\\,\\widehat{W}_{im}^{(\\gamma)}/D_\\gamma]$\n"
-             "→ Selects $m_1$ (Dense-3) / $m_2$ (Bridged) / $m_3$ (Iter.)",
-             "#F5EEF8", C_PURPLE, body_fs=6.15)
+    draw_box(
+        6.88, 0.30, 4.65, 2.40, "Stage II: Decoupled Utility & Calibration",
+        "Hybrid Heads (0.5 LightGBM + 0.5 RidgeCV)\n"
+        "• 6 heads ($\\gamma=1$) or 9 heads ($\\hat{q}, \\hat{L}_{\\mathrm{in}}, \\hat{L}_{\\mathrm{out}}$)\n"
+        "• Inner-3-fold $\\hat{\\eta}_\\tau$ calibration on realized cost\n"
+        "• Dispatch in $O(|\\mathcal{M}|)$: $\\arg\\max_m [\\hat{q}_{im} - \\eta\\,\\widehat{W}_{im}^{(\\gamma)}/D_\\gamma]$\n"
+        "→ Selects $m_1$ (Dense-3) / $m_2$ (Bridged) / $m_3$ (Iter.)",
+        "#F5EEF8", C_PURPLE, body_fs=6.15,
+    )
 
     akw = dict(arrowstyle="-|>,head_width=0.22,head_length=0.35", lw=1.3, color="#2C3E50")
     ax2.annotate("", xy=(2.70, 3.62), xytext=(2.37, 3.62), arrowprops=akw)
     ax2.annotate("", xy=(2.70, 1.25), xytext=(2.37, 1.25),
                  arrowprops=dict(arrowstyle="-|>,head_width=0.20,head_length=0.30", lw=1.0, ls="--", color=C_SLATE))
-    # Fork arrows from Shared 60-D to BOTH Stage I (top) and Stage II (bottom)
     ax2.annotate("", xy=(6.84, 3.88), xytext=(6.46, 3.30), arrowprops=akw)
     ax2.annotate("", xy=(6.84, 1.55), xytext=(6.46, 2.15), arrowprops=akw)
 
-    save_fig(fig, "carp_fig1_architecture")
+    return _save_fig(fig, out_dir, "carp_fig1_architecture")
 
 
-# =============================================================================
-# FIGURE 2: Stage-I Feature Separation (Holm), 7-Point K Sensitivity, Fair Label Eff.
-# =============================================================================
-def make_fig2(rev: dict) -> None:
-    fig, axes = plt.subplots(1, 3, figsize=(11.9, 3.35), gridspec_kw={"width_ratios": [1.14, 1.06, 1.06], "wspace": 0.43})
+def _make_fig2(rev: Dict, out_dir: Path) -> List[str]:
+    fig, axes = plt.subplots(
+        1, 3, figsize=(11.9, 3.35),
+        gridspec_kw={"width_ratios": [1.14, 1.06, 1.06], "wspace": 0.43},
+    )
 
-    # --- (a) Class Mean Structural Features (K=25) with Holm-corrected pairwise significance ---
+    # (a) Structural Feature Separation (K=25)
     ax = axes[0]
     psep = rev["stage1"]["pairwise_feature_separation"]["K25"]
     feats = [
@@ -220,10 +230,7 @@ def make_fig2(rev: dict) -> None:
         v_hop.append(d["class_means"]["c_hop"] / scale)
         v_syn.append(d["class_means"]["c_syn"] / scale)
         max_ph = max(d["pairwise"][p]["p_holm"] for p in ("loc_vs_hop", "hop_vs_syn", "loc_vs_syn"))
-        if max_ph < 1e-3:
-            tag = "all 3 pairs ***"
-        else:
-            tag = "syn pairs ***"
+        tag = "all 3 pairs ***" if max_ph < 1e-3 else "syn pairs ***"
         ylbls.append(f"{lbl}\n($H={d['kruskal_H']:.0f}$, {tag})")
 
     ax.barh(y - h, v_loc, height=h, color=C_BLUE, label=r"$c_{\mathrm{loc}}$")
@@ -241,7 +248,7 @@ def make_fig2(rev: dict) -> None:
     ax.spines["right"].set_visible(False)
     ax.legend(loc="upper center", bbox_to_anchor=(0.48, -0.22), ncol=3, frameon=False, fontsize=7.2)
 
-    # --- (b) Sensitivity across 7 discrete tested K values + CPU latency ---
+    # (b) 7-Point K Sensitivity + CPU Latency
     ax = axes[1]
     drows = rev["stage1"]["depth_sweep_7k"]
     ks = [r["k"] for r in drows]
@@ -255,11 +262,13 @@ def make_fig2(rev: dict) -> None:
     p_k3_k25 = rev["stage1"]["mcnemar_exact"]["K3_vs_K25"]["mcnemar_p"]
     k3_corr = [r["n_correct"] for r in drows if r["k"] == 3][0]
     k25_corr = [r["n_correct"] for r in drows if r["k"] == 25][0]
-    ax.annotate(f"$K=3$: {k3_corr}/1,546 vs.\n$K=25$: {k25_corr} ($p={p_k3_k25:.2f}$, n.s.)",
-                xy=(1, accs[1]), xytext=(1.6, 89.2),
-                fontsize=6.3, color=C_NAVY, fontweight="bold",
-                bbox=dict(boxstyle="round,pad=0.22", fc="#F4F6F7", ec=C_SLATE, lw=0.75),
-                arrowprops=dict(arrowstyle="->", color=C_NAVY, lw=0.8))
+    ax.annotate(
+        f"$K=3$: {k3_corr}/1,546 vs.\n$K=25$: {k25_corr} ($p={p_k3_k25:.2f}$, n.s.)",
+        xy=(1, accs[1]), xytext=(1.6, 89.2),
+        fontsize=6.3, color=C_NAVY, fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.22", fc="#F4F6F7", ec=C_SLATE, lw=0.75),
+        arrowprops=dict(arrowstyle="->", color=C_NAVY, lw=0.8),
+    )
 
     ax.set_xticks(x_idx)
     ax.set_xticklabels([str(k) for k in ks])
@@ -270,7 +279,6 @@ def make_fig2(rev: dict) -> None:
     ax.grid(color=C_GRID, lw=0.5, alpha=0.8)
     ax.spines["top"].set_visible(False)
 
-    # Overlay measured online latency at K=1, 3, 25 on right axis
     lat = rev["cpu_latency_breakdown"]["by_k"]
     lat_x = [0, 1, 5]
     p41_ms = [lat["1"]["probe_41d_online_ms"], lat["3"]["probe_41d_online_ms"], lat["25"]["probe_41d_online_ms"]]
@@ -284,10 +292,12 @@ def make_fig2(rev: dict) -> None:
     ax_r.spines["top"].set_visible(False)
 
     lines = [l1, l2, l3, l4]
-    ax.legend(lines, [l.get_label() for l in lines], loc="upper center", bbox_to_anchor=(0.50, -0.22),
-              ncol=2, frameon=False, fontsize=6.4, handlelength=1.3, columnspacing=0.8)
+    ax.legend(
+        lines, [l.get_label() for l in lines], loc="upper center", bbox_to_anchor=(0.50, -0.22),
+        ncol=2, frameon=False, fontsize=6.4, handlelength=1.3, columnspacing=0.8,
+    )
 
-    # --- (c) Matched Total Labeled Budget Learning Curve (Zero y_val leakage) ---
+    # (c) Matched-Total-Label Learning Curve
     ax = axes[2]
     le = rev["stage1"]["matched_total_label_budget"]
     n_labs = [r["total_labels_used_all_methods"] for r in le]
@@ -317,25 +327,21 @@ def make_fig2(rev: dict) -> None:
     ax.spines["right"].set_visible(False)
     ax.legend(loc="upper center", bbox_to_anchor=(0.48, -0.22), ncol=1, frameon=False, fontsize=6.5)
 
-    save_fig(fig, "carp_fig2_stage1_probes")
+    return _save_fig(fig, out_dir, "carp_fig2_stage1_probes")
 
 
-# =============================================================================
-# FIGURE 3: Quality-Cost Curves (Realized Tokens/q) + E3 Beneficial-m3 Recall
-# =============================================================================
-def make_fig3(rev: dict) -> None:
+def _make_fig3(rev: Dict, out_dir: Path) -> List[str]:
     fig, axes = plt.subplots(1, 3, figsize=(11.9, 3.35), gridspec_kw={"wspace": 0.28})
 
-    specs = [
+    for idx, llm_k, title in (
         (0, "qwen35_9b", "(a) Qwen3.5-9B Quality–Cost Curve"),
         (1, "gemma4_12b", "(b) Gemma-4-12B-it Quality–Cost Curve"),
-    ]
-    for idx, llm_k, title in specs:
+    ):
         ax = axes[idx]
         curves = rev["stage2"][llm_k]["fixed_eta_curves_unified_D1"]
         gt_f1 = rev["stage2"][llm_k]["oracle_tie_breakdown"]["oracle_summary"]["gold_type_fixed_mapping_f1"]
 
-        def xy(key):
+        def xy(key: str):
             pts = curves[key]
             return [p["tok_per_q"] for p in pts], [p["f1"] for p in pts]
 
@@ -366,9 +372,12 @@ def make_fig3(rev: dict) -> None:
         ax.grid(color=C_GRID, lw=0.5, alpha=0.8)
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
-        ax.legend(loc="lower right", frameon=True, facecolor="white", framealpha=0.94, edgecolor=C_GRID, fontsize=5.8, handlelength=1.4)
+        ax.legend(
+            loc="lower right", frameon=True, facecolor="white", framealpha=0.94,
+            edgecolor=C_GRID, fontsize=5.8, handlelength=1.4,
+        )
 
-    # --- (c) E3 Beneficial-m3 Recall & m3 Share at tau=50% ---
+    # (c) E3 Beneficial-m3 Recall & m3 Share at tau=50%
     ax = axes[2]
     m_keys = [
         ("legacy_tfidf_ridge", "Legacy\nTF-IDF"),
@@ -403,19 +412,18 @@ def make_fig3(rev: dict) -> None:
     ax.set_axisbelow(True)
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
-    ax.legend(loc="upper center", ncol=2, frameon=True, facecolor="white", framealpha=0.95,
-              edgecolor=C_GRID, fontsize=5.55, columnspacing=0.65, handlelength=1.05)
+    ax.legend(
+        loc="upper center", ncol=2, frameon=True, facecolor="white", framealpha=0.95,
+        edgecolor=C_GRID, fontsize=5.55, columnspacing=0.65, handlelength=1.05,
+    )
 
-    save_fig(fig, "carp_fig3_stage2_frontiers")
+    return _save_fig(fig, out_dir, "carp_fig3_stage2_frontiers")
 
 
-# =============================================================================
-# FIGURE 4: Verified Zero-Retrain vs Refit gamma + Signed Target-Savings Drift
-# =============================================================================
-def make_fig4(rev: dict) -> None:
+def _make_fig4(rev: Dict, out_dir: Path) -> List[str]:
     fig, axes = plt.subplots(1, 2, figsize=(11.4, 3.35), gridspec_kw={"wspace": 0.30})
 
-    # --- (a) Frozen 9-Head Zero-Retrain vs Refitted Per-gamma ---
+    # (a) Frozen 9-Head Zero-Retrain vs Refitted Per-gamma
     ax = axes[0]
     gammas = [1, 4, 8]
     x = np.arange(len(gammas))
@@ -453,7 +461,7 @@ def make_fig4(rev: dict) -> None:
     ax.spines["right"].set_visible(False)
     ax.legend(loc="upper left", ncol=2, frameon=True, facecolor="white", framealpha=0.95, edgecolor=C_GRID, fontsize=5.9)
 
-    # --- (b) Signed Target-Savings Drift (Realized - Target, pp) ---
+    # (b) Signed Target-Savings Drift
     ax = axes[1]
     cats = ["Q 45%", "Q 50%", "Q 55%", "G 45%", "G 50%", "G 55%"]
     xc = np.arange(len(cats))
@@ -489,7 +497,6 @@ def make_fig4(rev: dict) -> None:
                 close_right = (hv * vals[2] >= 0) and (abs(hv - vals[2]) < 0.9)
                 if close_left or close_right:
                     extra_dy = 0.56 if hv >= 0 else -0.56
-            # Avoid clipping right neighbor tall bar on Q 45%
             dx_use = dxs[j]
             if i == 0 and j == 1:
                 dx_use = -0.04
@@ -498,9 +505,11 @@ def make_fig4(rev: dict) -> None:
                 dx_use = 0.01
             if i == 3 and j == 0:
                 dx_use = -0.01
-            ax.text(bar.get_x() + bar.get_width() / 2.0 + dx_use, hv + base_dy + extra_dy,
-                    f"{hv:+.2f}", ha="center", va=va,
-                    fontsize=4.95, color=col, fontweight="bold" if j == 0 else "normal")
+            ax.text(
+                bar.get_x() + bar.get_width() / 2.0 + dx_use, hv + base_dy + extra_dy,
+                f"{hv:+.2f}", ha="center", va=va,
+                fontsize=4.95, color=col, fontweight="bold" if j == 0 else "normal",
+            )
 
     ax.axvline(2.5, color="#888888", lw=0.7, ls="--")
     ax.set_xticks(xc)
@@ -517,13 +526,19 @@ def make_fig4(rev: dict) -> None:
     ax.spines["right"].set_visible(False)
     ax.legend(loc="upper right", frameon=True, facecolor="white", framealpha=0.95, edgecolor=C_GRID, fontsize=6.2)
 
-    save_fig(fig, "carp_fig4_sla_and_decode")
+    return _save_fig(fig, out_dir, "carp_fig4_sla_and_decode")
 
 
-if __name__ == "__main__":
-    rev = json.loads(REV_PATH.read_text(encoding="utf-8"))
-    make_fig1(rev)
-    make_fig2(rev)
-    make_fig3(rev)
-    make_fig4(rev)
-    print("Regenerated all 4 audit-verified CARP-RAG figures from revision_e0_e3_e5b_results.json!")
+def generate_all_figures(results_path: str, out_dir: str) -> List[str]:
+    """Generate all four publication PDF and PNG figures from ``paper_results.json``."""
+    _apply_style()
+    rev = json.loads(Path(results_path).read_text(encoding="utf-8"))
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+
+    written: List[str] = []
+    written.extend(_make_fig1(rev, out))
+    written.extend(_make_fig2(rev, out))
+    written.extend(_make_fig3(rev, out))
+    written.extend(_make_fig4(rev, out))
+    return written

@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-"""Convenience script entry point for running CARP-RAG benchmarks."""
+"""Convenience top-level entrypoint forwarding directly to ``carp_rag.cli``."""
 
 from carp_rag.cli import main
 

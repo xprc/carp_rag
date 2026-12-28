@@ -1,4 +1,4 @@
-"""Evaluation metrics for routing accuracy, Token F1, Answer Recall, and token savings."""
+"""Canonical evaluation metrics for Stage-I classification and Stage-II utility routing."""
 
 import collections
 import re
@@ -7,38 +7,9 @@ from typing import Dict, List, Sequence, Tuple
 
 import numpy as np
 from scipy.stats import binomtest, wilcoxon
-from sklearn.metrics import accuracy_score, confusion_matrix, f1_score
+from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, mean_absolute_error, r2_score
 
-from carp_rag.config import DOMAINS, DOMAIN_SHORT, ITERATIVE_COST, LABELS, PARADIGM_COSTS
-
-
-def compute_router_metrics(
-    y_true: np.ndarray, y_pred: np.ndarray, domains: np.ndarray
-) -> Dict:
-    """Compute Lockbox classification accuracy, per-domain Macro-F1, and under-routing rate."""
-    acc = float(accuracy_score(y_true, y_pred)) * 100.0
-    macro_f1 = float(f1_score(y_true, y_pred, average="macro"))
-    per_domain_f1 = {}
-    for domain in DOMAINS:
-        mask = domains == domain
-        per_domain_f1[domain] = round(
-            float(f1_score(y_true[mask], y_pred[mask], labels=[0, 1, 2], average="macro")),
-            4,
-        )
-    pred_cost = float(np.sum(PARADIGM_COSTS[y_pred]))
-    always_iter_cost = ITERATIVE_COST * float(len(y_true))
-    savings_pct = (always_iter_cost - pred_cost) / always_iter_cost * 100.0
-
-    complex_mask = y_true != 0
-    under_routed = np.sum((y_pred == 0) & complex_mask)
-    under_routing_pct = float(under_routed) / float(max(1, np.sum(complex_mask))) * 100.0
-    return {
-        "acc_pct": round(acc, 2),
-        "macro_f1": round(macro_f1, 4),
-        "domain_macro_f1": per_domain_f1,
-        "token_savings_pct": round(savings_pct, 2),
-        "under_routing_pct": round(under_routing_pct, 2),
-    }
+from carp_rag.config import DOMAINS, DOMAIN_SHORT, LABELS
 
 
 def normalize_text(text: str) -> str:
@@ -47,6 +18,16 @@ def normalize_text(text: str) -> str:
     cleaned = "".join(ch for ch in cleaned if ch not in string.punctuation)
     cleaned = re.sub(r"\b(a|an|the)\b", " ", cleaned)
     return " ".join(cleaned.split())
+
+
+def word_count(text: str) -> int:
+    """Count whitespace-separated tokens in a text string."""
+    return len(text.split())
+
+
+def exact_match(pred: str, gold: str) -> float:
+    """Compute SQuAD-style normalized exact string match (0.0 or 1.0)."""
+    return float(normalize_text(pred) == normalize_text(gold))
 
 
 def token_f1_and_recall(pred: str, gold: str) -> Tuple[float, float]:
@@ -66,64 +47,51 @@ def token_f1_and_recall(pred: str, gold: str) -> Tuple[float, float]:
     return f1, rec
 
 
-def score_paradigm_generations(
-    paradigm_outputs: Dict[int, List[Tuple[str, int, int]]],
-    eval_gold: Sequence[str],
-    eval_y: np.ndarray,
-    embedder,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Dict]:
-    """Score all 3 paradigm outputs on Token F1, Answer Recall, BGE-M3 similarity, and tokens."""
-    n_eval = len(eval_gold)
-    gold_embs = embedder.encode(list(eval_gold))
-    ans_embs = {
-        pid: embedder.encode([o[0] for o in outs]) for pid, outs in paradigm_outputs.items()
+def clf_summary(y_true: np.ndarray, y_pred: np.ndarray, domains: np.ndarray) -> Dict:
+    """Summarize Stage-I accuracy, macro-F1, per-domain F1, and non-local-to-local under-routing."""
+    acc = float(accuracy_score(y_true, y_pred)) * 100.0
+    macro_f1 = float(f1_score(y_true, y_pred, average="macro"))
+    dom_f1 = {}
+    for dom in DOMAINS:
+        mask = domains == dom
+        dom_f1[DOMAIN_SHORT[dom]] = round(
+            float(f1_score(y_true[mask], y_pred[mask], labels=[0, 1, 2], average="macro")),
+            4,
+        )
+    complex_mask = y_true != 0
+    under_pct = (
+        float(np.sum((y_pred == 0) & complex_mask))
+        / float(max(1, np.sum(complex_mask)))
+        * 100.0
+    )
+    cm = confusion_matrix(y_true, y_pred, labels=[0, 1, 2])
+    return {
+        "acc_pct": round(acc, 2),
+        "macro_f1": round(macro_f1, 4),
+        "domain_macro_f1": dom_f1,
+        "under_routing_pct": round(under_pct, 2),
+        "multi_to_single_errors": int(cm[1, 0]),
+        "sum_to_single_errors": int(cm[2, 0]),
     }
 
-    f1_mat = np.zeros((n_eval, 3), dtype=np.float64)
-    rec_mat = np.zeros((n_eval, 3), dtype=np.float64)
-    sim_mat = np.zeros((n_eval, 3), dtype=np.float64)
-    tok_mat = np.zeros((n_eval, 3), dtype=np.float64)
 
-    for pid in range(3):
-        for i in range(n_eval):
-            ans, pt, ct = paradigm_outputs[pid][i]
-            f1_v, rec_v = token_f1_and_recall(ans, eval_gold[i])
-            f1_mat[i, pid] = f1_v
-            rec_mat[i, pid] = rec_v
-            sim_mat[i, pid] = float(np.dot(ans_embs[pid][i], gold_embs[i]))
-            tok_mat[i, pid] = float(pt + ct)
-
-    paradigm_by_type_f1: Dict[str, Dict] = {}
-    for cid, cname in enumerate(LABELS):
-        mask = eval_y == cid
-        if np.any(mask):
-            means = [round(float(np.mean(f1_mat[mask, p])) * 100.0, 2) for p in range(3)]
-            paradigm_by_type_f1[cname] = {
-                "count": int(np.sum(mask)),
-                "naive": means[0],
-                "bridge_hybrid": means[1],
-                "iterative": means[2],
-            }
-
-    return f1_mat, rec_mat, sim_mat, tok_mat, paradigm_by_type_f1
-
-
-def exact_match(pred: str, gold: str) -> float:
-    """Compute SQuAD-style normalized exact string match (0.0 or 1.0)."""
-    return float(normalize_text(pred) == normalize_text(gold))
-
-
-def word_count(text: str) -> int:
-    """Count whitespace-separated tokens in a text string."""
-    return len(text.split())
+def mcnemar_exact_p(
+    y_true: np.ndarray, pred_a: np.ndarray, pred_b: np.ndarray
+) -> Tuple[float, int, int]:
+    """Compute exact two-sided McNemar binomial test p-value and discordant counts (n10, n01)."""
+    ca = pred_a == y_true
+    cb = pred_b == y_true
+    n10 = int(np.sum(ca & (~cb)))
+    n01 = int(np.sum((~ca) & cb))
+    n_disc = n10 + n01
+    if n_disc == 0:
+        return 1.0, n10, n01
+    res = binomtest(min(n10, n01), n=n_disc, p=0.5, alternative="two-sided")
+    return float(res.pvalue), n10, n01
 
 
 def oracle_tie_breakdown(f1_mat: np.ndarray, y_true: np.ndarray) -> Dict:
-    """Break down per-query oracle outcomes into strict winners, positive ties, and all-zero rows.
-
-    Expects ``f1_mat`` of shape ``(N, 3)`` (either 0-1 or 0-100 scale) and integer class labels
-    ``y_true`` in ``{0, 1, 2}``.
-    """
+    """Break down per-query ex-post oracle into strict winners, positive ties, and all-zero rows."""
     eps = 1e-12
     f1 = np.asarray(f1_mat, dtype=np.float64)
     y = np.asarray(y_true, dtype=np.int64)
@@ -196,8 +164,7 @@ def beneficial_m3_metrics(
     """Compute E3 beneficial-m3 recall, false escalation, missed gain, and decision regret.
 
     Evaluates realized utility ``U_{im} = q_{im} - eval_lambda * W_{im} / cost_denom``
-    where ``q_{im}`` is on the 0-1 F1 scale. Regret and missed gain are reported in
-    F1-equivalent percentage points (multiplied by 100).
+    with ``q_{im} in [0, 1]``. Regret and missed gain are reported in F1-equivalent points.
     """
     q = np.asarray(f1_frac, dtype=np.float64)
     w = np.asarray(tok_mat, dtype=np.float64)
@@ -251,41 +218,13 @@ def beneficial_m3_metrics(
     }
 
 
-def eval_e2e_policy(
-    policy_name: str,
-    chosen: np.ndarray,
-    f1_mat: np.ndarray,
-    rec_mat: np.ndarray,
-    sim_mat: np.ndarray,
-    tok_mat: np.ndarray,
-    iter_total_tok: float,
-) -> Dict:
-    """Aggregate end-to-end metrics and real token savings for a routing decision vector."""
-    n_eval = len(chosen)
-    idx_arr = np.arange(n_eval)
-    f1s = f1_mat[idx_arr, chosen]
-    recs = rec_mat[idx_arr, chosen]
-    sims = sim_mat[idx_arr, chosen]
-    tot_tok = float(np.sum(tok_mat[idx_arr, chosen]))
-    save_pct = (iter_total_tok - tot_tok) / max(1.0, iter_total_tok) * 100.0
-    return {
-        "policy": policy_name,
-        "avg_token_f1": round(float(np.mean(f1s)) * 100.0, 2),
-        "avg_ans_recall": round(float(np.mean(recs)) * 100.0, 2),
-        "avg_semantic_sim": round(float(np.mean(sims)) * 100.0, 2),
-        "total_tokens": int(tot_tok),
-        "avg_tokens_per_query": round(tot_tok / n_eval, 1),
-        "real_token_savings_vs_iter_pct": round(save_pct, 2),
-    }
-
-
 def paired_bootstrap_ci_and_p(
     scores_a: np.ndarray,
     scores_b: np.ndarray,
     n_resamples: int = 10000,
     seed: int = 2026,
 ) -> Dict[str, float]:
-    """Compute paired mean difference, 95% bootstrap CI, two-sided p-value, and Wilcoxon p."""
+    """Compute query-paired mean difference, 95% bootstrap CI, two-sided p-value, and Wilcoxon p."""
     diff = np.asarray(scores_a, dtype=np.float64) - np.asarray(scores_b, dtype=np.float64)
     obs = float(np.mean(diff))
     rng = np.random.default_rng(seed)
@@ -315,47 +254,96 @@ def paired_bootstrap_ci_and_p(
     }
 
 
-def mcnemar_exact_p(
-    y_true: np.ndarray, pred_a: np.ndarray, pred_b: np.ndarray
-) -> Tuple[float, int, int]:
-    """Compute exact two-sided McNemar binomial test p-value and discordant counts."""
-    ca = pred_a == y_true
-    cb = pred_b == y_true
-    n10 = int(np.sum(ca & (~cb)))
-    n01 = int(np.sum((~ca) & cb))
-    n_disc = n10 + n01
-    if n_disc == 0:
-        return 1.0, n10, n01
-    res = binomtest(min(n10, n01), n=n_disc, p=0.5, alternative="two-sided")
-    return float(res.pvalue), n10, n01
-
-
-def clf_summary(
-    y_true: np.ndarray, y_pred: np.ndarray, domains: np.ndarray
+def paired_bootstrap_delta_ci(
+    vec_a: np.ndarray,
+    vec_b: np.ndarray,
+    n_resamples: int = 10000,
+    seed: int = 2026,
 ) -> Dict:
-    """Summarize accuracy, macro-F1, per-domain F1, under-routing, and multi/sum->single errors."""
-    acc = float(accuracy_score(y_true, y_pred)) * 100.0
-    macro_f1 = float(f1_score(y_true, y_pred, average="macro"))
-    dom_f1 = {}
-    for dom in DOMAINS:
-        m = domains == dom
-        dom_f1[DOMAIN_SHORT[dom]] = round(
-            float(f1_score(y_true[m], y_pred[m], labels=[0, 1, 2], average="macro")),
-            4,
-        )
-    complex_mask = y_true != 0
-    under_pct = (
-        float(np.sum((y_pred == 0) & complex_mask))
-        / float(max(1, np.sum(complex_mask)))
-        * 100.0
-    )
-    cm = confusion_matrix(y_true, y_pred, labels=[0, 1, 2])
+    """Compact paired bootstrap summary ``{delta, ci95, p_value}`` for Stage-II tables."""
+    res = paired_bootstrap_ci_and_p(vec_a, vec_b, n_resamples=n_resamples, seed=seed)
     return {
-        "acc_pct": round(acc, 2),
-        "macro_f1": round(macro_f1, 4),
-        "domain_macro_f1": dom_f1,
-        "under_routing_pct": round(under_pct, 2),
-        "multi_to_single_errors": int(cm[1, 0]),
-        "sum_to_single_errors": int(cm[2, 0]),
+        "delta": round(float(res["mean_diff"]), 2),
+        "ci95": [round(float(res["ci95_low"]), 2), round(float(res["ci95_high"]), 2)],
+        "p_value": round(float(res["bootstrap_p"]), 5),
     }
 
+
+def per_pipeline_r2_and_mae(
+    y_true: np.ndarray, y_pred: np.ndarray, fold_ids: np.ndarray
+) -> Dict:
+    """Compute per-pipeline (m1, m2, m3) and pooled R^2 / MAE vs fold-mean baseline."""
+    n_folds = int(np.max(fold_ids)) + 1
+    mean_baseline = np.zeros_like(y_true)
+    for f_idx in range(n_folds):
+        tr = fold_ids != f_idx
+        te = fold_ids == f_idx
+        mean_baseline[te] = np.mean(y_true[tr], axis=0)
+
+    pnames = ("m1", "m2", "m3")
+    per_pipe = {}
+    for pid, pname in enumerate(pnames):
+        per_pipe[pname] = {
+            "r2": round(float(r2_score(y_true[:, pid], y_pred[:, pid])), 4),
+            "mae": round(float(mean_absolute_error(y_true[:, pid], y_pred[:, pid])), 4),
+            "fold_mean_baseline_r2": round(float(r2_score(y_true[:, pid], mean_baseline[:, pid])), 4),
+            "fold_mean_baseline_mae": round(
+                float(mean_absolute_error(y_true[:, pid], mean_baseline[:, pid])), 4
+            ),
+        }
+
+    return {
+        "per_pipeline": per_pipe,
+        "pooled_r2": round(float(r2_score(y_true.ravel(), y_pred.ravel())), 4),
+        "pooled_fold_mean_baseline_r2": round(
+            float(r2_score(y_true.ravel(), mean_baseline.ravel())), 4
+        ),
+        "pooled_mae": round(float(mean_absolute_error(y_true.ravel(), y_pred.ravel())), 4),
+    }
+
+
+def score_paradigm_generations(
+    paradigm_outputs: Dict[int, List[Tuple[str, int, int]]],
+    eval_gold: Sequence[str],
+    eval_y: np.ndarray,
+    embedder=None,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Dict]:
+    """Score all 3 workflow outputs on Token F1, Answer Recall, optional BGE-M3 sim, and tokens."""
+    n_eval = len(eval_gold)
+    if embedder is not None:
+        gold_embs = embedder.encode(list(eval_gold))
+        ans_embs = {
+            pid: embedder.encode([o[0] for o in outs]) for pid, outs in paradigm_outputs.items()
+        }
+    else:
+        gold_embs = None
+        ans_embs = None
+
+    f1_mat = np.zeros((n_eval, 3), dtype=np.float64)
+    rec_mat = np.zeros((n_eval, 3), dtype=np.float64)
+    sim_mat = np.zeros((n_eval, 3), dtype=np.float64)
+    tok_mat = np.zeros((n_eval, 3), dtype=np.float64)
+
+    for pid in range(3):
+        for i in range(n_eval):
+            ans, pt, ct = paradigm_outputs[pid][i]
+            f1_v, rec_v = token_f1_and_recall(ans, eval_gold[i])
+            f1_mat[i, pid] = f1_v
+            rec_mat[i, pid] = rec_v
+            if gold_embs is not None and ans_embs is not None:
+                sim_mat[i, pid] = float(np.dot(ans_embs[pid][i], gold_embs[i]))
+            tok_mat[i, pid] = float(pt + ct)
+
+    paradigm_by_type_f1: Dict[str, Dict] = {}
+    for cid, cname in enumerate(LABELS):
+        mask = eval_y == cid
+        if np.any(mask):
+            means = [round(float(np.mean(f1_mat[mask, p])) * 100.0, 2) for p in range(3)]
+            paradigm_by_type_f1[cname] = {
+                "count": int(np.sum(mask)),
+                "naive": means[0],
+                "bridge_hybrid": means[1],
+                "iterative": means[2],
+            }
+
+    return f1_mat, rec_mat, sim_mat, tok_mat, paradigm_by_type_f1

@@ -1,6 +1,13 @@
-"""Out-of-fold cost-quality utility calibration and Pareto frontier computation."""
+"""Unified-scale Stage-II decoupled utility modeling, asymmetric recombination, and nested calibration.
 
-from typing import Dict, List, Optional, Tuple
+Canonical formulation (Eqs. 7-11 of the paper):
+  - Quality target: q_{im} = F_{im}^{(100)} / 100 in [0, 1]
+  - Effective cost: W_{im}^{(gamma)} = L^{in}_{im} + gamma * L^{out}_{im}  (gamma >= 1)
+  - Normalization:  D_gamma = mean_{i in train_fold} W_{i3}^{(gamma)}
+  - Dispatch rule:  m*(i) = argmax_m [ q_hat_{im} - eta * W_hat_{im}^{(gamma)} / D_gamma ]
+"""
+
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import lightgbm as lgb
 import numpy as np
@@ -8,153 +15,8 @@ from sklearn.linear_model import RidgeCV
 from sklearn.model_selection import StratifiedKFold
 from sklearn.preprocessing import StandardScaler
 
-from carp_rag.config import PARETO_LAMBDAS
-from carp_rag.evaluation.metrics import eval_e2e_policy
 
-
-def fit_predict_oof_f1_tok(
-    x_feat,
-    eval_y: np.ndarray,
-    f1_mat: np.ndarray,
-    tok_norm_mat: np.ndarray,
-    is_sparse: bool = False,
-    seed: int = 2026,
-) -> Tuple[np.ndarray, np.ndarray]:
-    """Predict per-paradigm expected F1 and normalized token cost via 5-fold OOF regression."""
-    n_eval = f1_mat.shape[0]
-    pred_f1 = np.zeros((n_eval, 3), dtype=np.float64)
-    pred_tok = np.zeros((n_eval, 3), dtype=np.float64)
-    skf_util = StratifiedKFold(n_splits=5, shuffle=True, random_state=seed)
-
-    for u_tr, u_te in skf_util.split(x_feat, eval_y):
-        x_tr_f, x_te_f = x_feat[u_tr], x_feat[u_te]
-        if not is_sparse:
-            sc_u = StandardScaler()
-            x_tr_s = sc_u.fit_transform(x_tr_f)
-            x_te_s = sc_u.transform(x_te_f)
-        for pid in range(3):
-            for target_mat, pred_out in ((f1_mat, pred_f1), (tok_norm_mat, pred_tok)):
-                y_fold = target_mat[u_tr, pid]
-                lin = RidgeCV(alphas=[1.0, 10.0, 100.0], cv=3)
-                if is_sparse:
-                    lin.fit(x_tr_f, y_fold)
-                    pred_out[u_te, pid] = lin.predict(x_te_f)
-                else:
-                    lin.fit(x_tr_s, y_fold)
-                    reg = lgb.LGBMRegressor(
-                        n_estimators=120,
-                        learning_rate=0.05,
-                        num_leaves=15,
-                        min_child_samples=10,
-                        subsample=0.8,
-                        colsample_bytree=0.8,
-                        random_state=seed,
-                        verbose=-1,
-                    )
-                    reg.fit(x_tr_f, y_fold)
-                    pred_out[u_te, pid] = 0.5 * reg.predict(x_te_f) + 0.5 * lin.predict(x_te_s)
-    return pred_f1, pred_tok
-
-
-def compute_utility_and_pareto(
-    eval_global_idx: np.ndarray,
-    eval_in_test_pos: np.ndarray,
-    eval_y: np.ndarray,
-    router_preds_test: Dict[str, np.ndarray],
-    xb_te,
-    xcarp_te: np.ndarray,
-    q_embs_all: Optional[np.ndarray],
-    use_dense: bool,
-    f1_mat: np.ndarray,
-    rec_mat: np.ndarray,
-    sim_mat: np.ndarray,
-    tok_mat: np.ndarray,
-    seed: int = 2026,
-) -> Tuple[List[Dict], List[Dict]]:
-    """Evaluate all static, classification, and OOF utility policies across the Pareto grid."""
-    n_eval = len(eval_global_idx)
-    tok_norm_mat = tok_mat / 2000.0
-    iter_total_tok = float(np.sum(tok_mat[:, 2]))
-
-    x_eval_bansal = xb_te[eval_in_test_pos]
-    bansal_f1_oof, bansal_tok_oof = fit_predict_oof_f1_tok(
-        x_eval_bansal, eval_y, f1_mat, tok_norm_mat, is_sparse=True, seed=seed
-    )
-
-    dense_f1_oof = dense_tok_oof = None
-    if use_dense and q_embs_all is not None:
-        x_eval_dense = q_embs_all[eval_global_idx]
-        dense_f1_oof, dense_tok_oof = fit_predict_oof_f1_tok(
-            x_eval_dense, eval_y, f1_mat, tok_norm_mat, is_sparse=False, seed=seed
-        )
-
-    x_eval_carp = xcarp_te[eval_in_test_pos]
-    carp_f1_oof, carp_tok_oof = fit_predict_oof_f1_tok(
-        x_eval_carp, eval_y, f1_mat, tok_norm_mat, is_sparse=False, seed=seed
-    )
-
-    bansal_utility_chosen = np.argmax(bansal_f1_oof - 0.02 * bansal_tok_oof, axis=1)
-    carp_utility_chosen = np.argmax(carp_f1_oof - 0.02 * carp_tok_oof, axis=1)
-    carp_frugal_chosen = np.argmax(carp_f1_oof - 0.08 * carp_tok_oof, axis=1)
-    true_empirical_oracle = np.argmax(f1_mat, axis=1)
-
-    policies: Dict[str, np.ndarray] = {
-        "Always-NaiveRAG": np.zeros(n_eval, dtype=np.int64),
-        "Always-BridgeHybridRAG": np.ones(n_eval, dtype=np.int64),
-        "Always-IterativeRAG": np.full(n_eval, 2, dtype=np.int64),
-        "Bansal-Router (Query-Only)": router_preds_test["Bansal (2026) SOTA: TF-IDF+SVM"][
-            eval_in_test_pos
-        ],
-        "Bansal-Utility (Query-Only, \u03bb=0.02)": bansal_utility_chosen,
-    }
-    if "Dense-MLP (BGE-M3)" in router_preds_test:
-        policies["Dense-MLP Router (Query-Only)"] = router_preds_test["Dense-MLP (BGE-M3)"][
-            eval_in_test_pos
-        ]
-    if dense_f1_oof is not None and dense_tok_oof is not None:
-        policies["Dense-Utility (Query-Only, \u03bb=0.02)"] = np.argmax(
-            dense_f1_oof - 0.02 * dense_tok_oof, axis=1
-        )
-    policies.update(
-        {
-            "Corpus-Macro Router (Joint)": router_preds_test["Corpus-Macro Joint Baseline"][
-                eval_in_test_pos
-            ],
-            "CARP-RAG Type-Router (Ours)": router_preds_test["CARP-RAG (Ours)"][
-                eval_in_test_pos
-            ],
-            "CARP-RAG Utility (Ours, \u03bb=0.02)": carp_utility_chosen,
-            "CARP-RAG Frugal (Ours, \u03bb=0.08)": carp_frugal_chosen,
-            "Oracle Type-Router": eval_y,
-            "True Empirical Oracle (Max-F1)": true_empirical_oracle,
-        }
-    )
-
-    def _score(name: str, chosen: np.ndarray) -> Dict:
-        return eval_e2e_policy(
-            name, chosen, f1_mat, rec_mat, sim_mat, tok_mat, iter_total_tok
-        )
-
-    e2e_rows = [_score(pname, pids) for pname, pids in policies.items()]
-
-    pareto_curve: List[Dict] = []
-    for lam in PARETO_LAMBDAS:
-        c_pick = np.argmax(carp_f1_oof - lam * carp_tok_oof, axis=1)
-        b_pick = np.argmax(bansal_f1_oof - lam * bansal_tok_oof, axis=1)
-        entry = {
-            "lambda": lam,
-            "carp_rag": _score(f"CARP-RAG (\u03bb={lam})", c_pick),
-            "bansal_utility": _score(f"Bansal-Utility (\u03bb={lam})", b_pick),
-        }
-        if dense_f1_oof is not None and dense_tok_oof is not None:
-            d_pick = np.argmax(dense_f1_oof - lam * dense_tok_oof, axis=1)
-            entry["dense_utility"] = _score(f"Dense-Utility (\u03bb={lam})", d_pick)
-        pareto_curve.append(entry)
-
-    return e2e_rows, pareto_curve
-
-
-def _fit_hybrid_regressor_pair(
+def fit_hybrid_regressor_pair(
     x_tr: np.ndarray,
     x_tr_s: np.ndarray,
     y_tr: np.ndarray,
@@ -162,11 +24,18 @@ def _fit_hybrid_regressor_pair(
     x_te_s: np.ndarray,
     seed: int = 2026,
     learner: str = "hybrid",
-) -> Tuple[np.ndarray, int]:
-    """Fit RidgeCV, LightGBM, or 0.5/0.5 hybrid regressor and return (preds, n_base_fits)."""
+    n_jobs: int = 1,
+    return_components: bool = False,
+):
+    """Fit RidgeCV, LightGBM, or 0.5/0.5 hybrid regressor and return ``(preds, n_base_fits)``.
+
+    When ``return_components=True`` and ``learner=='hybrid'``, returns
+    ``(pred_hybrid, pred_ridge, pred_lgbm, n_base_fits)``.
+    """
     if learner == "ridge":
         lin = RidgeCV(alphas=[1.0, 10.0, 100.0], cv=3).fit(x_tr_s, y_tr)
-        return lin.predict(x_te_s), 1
+        p_lin = lin.predict(x_te_s)
+        return (p_lin, p_lin, p_lin, 1) if return_components else (p_lin, 1)
     if learner == "lgbm":
         reg = lgb.LGBMRegressor(
             n_estimators=120,
@@ -176,9 +45,12 @@ def _fit_hybrid_regressor_pair(
             subsample=0.8,
             colsample_bytree=0.8,
             random_state=seed,
+            n_jobs=n_jobs,
             verbose=-1,
         ).fit(x_tr, y_tr)
-        return reg.predict(x_te), 1
+        p_lgb = reg.predict(x_te)
+        return (p_lgb, p_lgb, p_lgb, 1) if return_components else (p_lgb, 1)
+
     lin = RidgeCV(alphas=[1.0, 10.0, 100.0], cv=3).fit(x_tr_s, y_tr)
     reg = lgb.LGBMRegressor(
         n_estimators=120,
@@ -188,12 +60,18 @@ def _fit_hybrid_regressor_pair(
         subsample=0.8,
         colsample_bytree=0.8,
         random_state=seed,
+        n_jobs=n_jobs,
         verbose=-1,
     ).fit(x_tr, y_tr)
-    return 0.5 * reg.predict(x_te) + 0.5 * lin.predict(x_te_s), 2
+    p_lin = lin.predict(x_te_s)
+    p_lgb = reg.predict(x_te)
+    p_hyb = 0.5 * p_lgb + 0.5 * p_lin
+    if return_components:
+        return p_hyb, p_lin, p_lgb, 2
+    return p_hyb, 2
 
 
-def fit_predict_oof_unified_decoupled(
+def fit_predict_oof_decoupled(
     x_feat,
     eval_y: np.ndarray,
     f1_frac: np.ndarray,
@@ -205,17 +83,14 @@ def fit_predict_oof_unified_decoupled(
     n_splits: int = 5,
     split_indices: Optional[List[Tuple[np.ndarray, np.ndarray]]] = None,
     fit_split_in_out: bool = True,
+    n_jobs: int = 1,
+    save_components: bool = False,
 ) -> Dict:
-    """Fit unified OOF decoupled quality, total-token, prefill-token, and decode-token heads.
+    """Fit 5-fold OOF decoupled quality, total-token, prefill-token, and decode-token heads.
 
-    Follows the canonical parameterization:
-      q_{im} = F_{im}^{(100)} / 100 in [0, 1],
-      W_{im}^{(gamma)} = L^{in}_{im} + gamma * L^{out}_{im},
-      D_gamma = mean_{i in train_fold} W_{i3}^{(gamma)}.
-
-    Crucially, prefill (L^{in}) and decode (L^{out}) heads are fitted ONCE per outer fold
-    (9 target heads total: 3 quality + 3 prefill + 3 decode), enabling verified zero-retrain
-    analytical recombination across arbitrary decode multipliers gamma >= 1.
+    When ``fit_split_in_out=True``, prefill (L^{in}) and decode (L^{out}) heads are fitted
+    ONCE per outer fold (9 target heads total: 3 quality + 3 prefill + 3 decode), enabling
+    exact zero-retraining analytical recombination across arbitrary decode weights gamma >= 1.
     """
     n_eval = f1_frac.shape[0]
     w1_mat = ptok_mat + ctok_mat
@@ -225,6 +100,11 @@ def fit_predict_oof_unified_decoupled(
     pred_in = np.zeros((n_eval, 3), dtype=np.float64)
     pred_out = np.zeros((n_eval, 3), dtype=np.float64)
     pred_w1_static = np.zeros((n_eval, 3), dtype=np.float64)
+    pred_q_ridge = np.zeros((n_eval, 3), dtype=np.float64) if save_components else None
+    pred_q_lgbm = np.zeros((n_eval, 3), dtype=np.float64) if save_components else None
+    pred_w1_ridge = np.zeros((n_eval, 3), dtype=np.float64) if save_components else None
+    pred_w1_lgbm = np.zeros((n_eval, 3), dtype=np.float64) if save_components else None
+
     fold_ids = np.full(n_eval, -1, dtype=np.int64)
     fold_d1: List[float] = []
 
@@ -266,22 +146,36 @@ def fit_predict_oof_unified_decoupled(
                     pred_out[u_te, pid] = lin_out.predict(x_te_f)
                     fit_counts["split_in_out_base_fits"] += 2
             else:
-                pq, fq = _fit_hybrid_regressor_pair(
-                    x_tr_f, x_tr_s, yq, x_te_f, x_te_s, seed=seed, learner=learner
-                )
-                pw1, fw1 = _fit_hybrid_regressor_pair(
-                    x_tr_f, x_tr_s, yw1, x_te_f, x_te_s, seed=seed, learner=learner
-                )
+                if save_components:
+                    pq, pq_r, pq_l, fq = fit_hybrid_regressor_pair(
+                        x_tr_f, x_tr_s, yq, x_te_f, x_te_s,
+                        seed=seed, learner=learner, n_jobs=n_jobs, return_components=True,
+                    )
+                    pw1, pw1_r, pw1_l, fw1 = fit_hybrid_regressor_pair(
+                        x_tr_f, x_tr_s, yw1, x_te_f, x_te_s,
+                        seed=seed, learner=learner, n_jobs=n_jobs, return_components=True,
+                    )
+                    pred_q_ridge[u_te, pid] = pq_r
+                    pred_q_lgbm[u_te, pid] = pq_l
+                    pred_w1_ridge[u_te, pid] = pw1_r
+                    pred_w1_lgbm[u_te, pid] = pw1_l
+                else:
+                    pq, fq = fit_hybrid_regressor_pair(
+                        x_tr_f, x_tr_s, yq, x_te_f, x_te_s, seed=seed, learner=learner, n_jobs=n_jobs
+                    )
+                    pw1, fw1 = fit_hybrid_regressor_pair(
+                        x_tr_f, x_tr_s, yw1, x_te_f, x_te_s, seed=seed, learner=learner, n_jobs=n_jobs
+                    )
                 pred_q[u_te, pid] = pq
                 pred_w1[u_te, pid] = pw1
                 fit_counts["quality_base_fits"] += fq
                 fit_counts["w1_base_fits"] += fw1
                 if fit_split_in_out:
-                    pin, fin = _fit_hybrid_regressor_pair(
-                        x_tr_f, x_tr_s, yin, x_te_f, x_te_s, seed=seed, learner=learner
+                    pin, fin = fit_hybrid_regressor_pair(
+                        x_tr_f, x_tr_s, yin, x_te_f, x_te_s, seed=seed, learner=learner, n_jobs=n_jobs
                     )
-                    pout, fout = _fit_hybrid_regressor_pair(
-                        x_tr_f, x_tr_s, yout, x_te_f, x_te_s, seed=seed, learner=learner
+                    pout, fout = fit_hybrid_regressor_pair(
+                        x_tr_f, x_tr_s, yout, x_te_f, x_te_s, seed=seed, learner=learner, n_jobs=n_jobs
                     )
                     pred_in[u_te, pid] = pin
                     pred_out[u_te, pid] = pout
@@ -291,7 +185,7 @@ def fit_predict_oof_unified_decoupled(
             model_ids.append(f"fold{f_idx}_p{pid}_{learner}_seed{seed}")
 
     d1_per_query = np.array([fold_d1[f] for f in fold_ids], dtype=np.float64)
-    return {
+    out = {
         "pred_q": pred_q,
         "pred_w1": pred_w1,
         "pred_w1_norm": pred_w1 / d1_per_query[:, None],
@@ -305,9 +199,23 @@ def fit_predict_oof_unified_decoupled(
         "fit_counts": fit_counts,
         "model_ids": model_ids,
     }
+    if save_components:
+        out["ridge_only"] = {
+            "pred_q": pred_q_ridge,
+            "pred_w1": pred_w1_ridge,
+            "pred_w1_norm": pred_w1_ridge / d1_per_query[:, None],
+            "fold_ids": fold_ids,
+        }
+        out["lgbm_only"] = {
+            "pred_q": pred_q_lgbm,
+            "pred_w1": pred_w1_lgbm,
+            "pred_w1_norm": pred_w1_lgbm / d1_per_query[:, None],
+            "fold_ids": fold_ids,
+        }
+    return out
 
 
-def recombine_asymmetric_cost_zero_retrain(
+def recombine_asymmetric_cost_frozen(
     pred_in: np.ndarray,
     pred_out: np.ndarray,
     ptok_mat: np.ndarray,
@@ -315,12 +223,7 @@ def recombine_asymmetric_cost_zero_retrain(
     fold_ids: np.ndarray,
     gamma: float,
 ) -> Tuple[np.ndarray, np.ndarray, List[float]]:
-    """Analytically recombine frozen prefill/decode predictions for decode weight gamma >= 1.
-
-    Performs zero model refitting: computes ``W_hat_gamma = pred_in + gamma * pred_out``
-    and normalizes each outer test fold strictly by its training-fold mean ``D_gamma``
-    for ``m_3``.
-    """
+    """Analytically recombine frozen prefill/decode heads for any decode weight gamma >= 1."""
     w_true_gamma = ptok_mat + float(gamma) * ctok_mat
     w_hat_gamma = pred_in + float(gamma) * pred_out
     n_folds = int(np.max(fold_ids)) + 1
@@ -336,24 +239,20 @@ def recombine_asymmetric_cost_zero_retrain(
     return w_hat_gamma, w_hat_norm, fold_d_gamma
 
 
-def fit_predict_oof_param_conditioned_utility(
+def fit_predict_oof_param_conditioned(
     x_feat: np.ndarray,
     eval_y: np.ndarray,
     f1_frac: np.ndarray,
     w1_mat: np.ndarray,
-    eta_grid: List[float],
+    eta_grid: Sequence[float],
     seed: int = 2026,
     n_splits: int = 5,
     split_indices: Optional[List[Tuple[np.ndarray, np.ndarray]]] = None,
+    n_jobs: int = 1,
 ) -> Dict[float, np.ndarray]:
-    """Fit a parameter-conditioned shared direct-utility model taking [z_i, eta] as input.
-
-    Uses only 3 shared hybrid models per fold (one per pipeline) trained across stacked
-    ``(z_i, eta)`` tuples rather than 3 * |eta_grid| separate coupled models.
-    """
+    """Fit a 3-head parameter-conditioned shared direct-utility model taking ``[z_i, eta]``."""
     n_eval = f1_frac.shape[0]
     eta_arr = np.asarray(eta_grid, dtype=np.float64)
-    n_eta = len(eta_arr)
     preds_by_eta: Dict[float, np.ndarray] = {
         float(e): np.zeros((n_eval, 3), dtype=np.float64) for e in eta_arr
     }
@@ -373,7 +272,6 @@ def fit_predict_oof_param_conditioned_utility(
         n_tr = len(u_tr)
         n_te = len(u_te)
 
-        # Stack across eta grid: (n_tr * n_eta, d + 1)
         x_tr_stack = np.vstack(
             [np.column_stack([x_tr_base, np.full(n_tr, e, dtype=np.float64)]) for e in eta_arr]
         )
@@ -400,6 +298,7 @@ def fit_predict_oof_param_conditioned_utility(
                 subsample=0.8,
                 colsample_bytree=0.8,
                 random_state=seed,
+                n_jobs=n_jobs,
                 verbose=-1,
             ).fit(x_tr_stack, y_stack)
             for e in eta_arr:
@@ -428,19 +327,9 @@ def calibrate_nested_target_savings(
     n_inner: int = 3,
     eta_grid: Optional[np.ndarray] = None,
     outer_splits: Optional[List[Tuple[np.ndarray, np.ndarray]]] = None,
+    n_jobs: int = 1,
 ) -> Dict:
-    """Leakage-free nested inner-CV target-savings calibration on unified scale.
-
-    For each outer fold:
-      1. Produces inner-CV OOF quality/cost predictions strictly inside the outer train fold.
-      2. Sweeps ``eta_grid`` to compute inner savings ``S_V(eta)`` using either realized
-         inner-train costs (``cost_mode='realized'``, primary) or predicted costs
-         (``cost_mode='predicted'``, sensitivity).
-      3. Selects the smallest ``eta in eta_grid`` achieving ``S_V(eta) >= target_savings_pct``;
-         if unreachable on the grid, falls back to the ``eta`` maximizing ``S_V(eta)`` and
-         records ``reachable=False`` for that fold.
-      4. Fits outer-train heads once and dispatches outer-test queries using that fold's ``eta``.
-    """
+    """Leakage-free nested inner-CV target-savings calibration for a single target ``tau``."""
     if eta_grid is None:
         eta_grid = np.round(np.arange(0.0, 1.002, 0.002), 6)
 
@@ -458,8 +347,7 @@ def calibrate_nested_target_savings(
     fold_inner_save_pct: List[float] = []
 
     for f_idx, (u_tr, u_te) in enumerate(splits):
-        # 1. Inner-CV OOF predictions strictly inside outer training fold
-        inner_res = fit_predict_oof_unified_decoupled(
+        inner_res = fit_predict_oof_decoupled(
             x_feat[u_tr],
             eval_y[u_tr],
             f1_frac[u_tr],
@@ -470,6 +358,7 @@ def calibrate_nested_target_savings(
             seed=seed + 100 + f_idx,
             n_splits=n_inner,
             fit_split_in_out=(abs(gamma - 1.0) >= 1e-9),
+            n_jobs=n_jobs,
         )
         in_q = inner_res["pred_q"]
         if abs(gamma - 1.0) < 1e-9:
@@ -478,7 +367,7 @@ def calibrate_nested_target_savings(
                 inner_res["pred_w1_static_norm"] if use_static_cost else inner_res["pred_w1_norm"]
             )
         else:
-            in_w_hat, in_w_norm, _ = recombine_asymmetric_cost_zero_retrain(
+            in_w_hat, in_w_norm, _ = recombine_asymmetric_cost_frozen(
                 inner_res["pred_in"],
                 inner_res["pred_out"],
                 ptok_mat[u_tr],
@@ -487,7 +376,6 @@ def calibrate_nested_target_savings(
                 gamma=gamma,
             )
             if use_static_cost:
-                # Replace with inner fold static means normalized by D_gamma
                 n_in = len(u_tr)
                 w_tr_sub = w_mat[u_tr]
                 st_norm = np.zeros((n_in, 3), dtype=np.float64)
@@ -502,9 +390,8 @@ def calibrate_nested_target_savings(
                 in_w_hat = st_raw
                 in_w_norm = st_norm
 
-        # Vectorized sweep over eta_grid: (n_eta, n_tr, 3)
         scores_grid = in_q[None, :, :] - eta_grid[:, None, None] * in_w_norm[None, :, :]
-        picks_grid = np.argmax(scores_grid, axis=2)  # (n_eta, n_tr)
+        picks_grid = np.argmax(scores_grid, axis=2)
         row_idx = np.arange(len(u_tr))[None, :]
 
         if cost_mode == "realized":
@@ -520,17 +407,16 @@ def calibrate_nested_target_savings(
 
         feasible = np.where(save_grid >= float(target_savings_pct))[0]
         if feasible.size > 0:
-            best_i = int(feasible[0])  # smallest eta hitting target
+            best_i = int(feasible[0])
             fold_reachable.append(True)
         else:
-            best_i = int(np.argmax(save_grid))  # fallback: max achievable savings
+            best_i = int(np.argmax(save_grid))
             fold_reachable.append(False)
 
         eta_star = float(eta_grid[best_i])
         chosen_eta_per_fold.append(round(eta_star, 4))
         fold_inner_save_pct.append(round(float(save_grid[best_i]), 2))
 
-        # 2. Fit outer-train heads once & dispatch outer-test
         d_outer = float(np.mean(w_mat[u_tr, 2]))
         x_tr_f, x_te_f = x_feat[u_tr], x_feat[u_te]
         if not is_sparse:
@@ -553,33 +439,25 @@ def calibrate_nested_target_savings(
                         .predict(x_te_f)
                     )
                 else:
-                    pin = (
-                        RidgeCV(alphas=[1.0, 10.0, 100.0], cv=3)
-                        .fit(x_tr_f, ptok_mat[u_tr, pid])
-                        .predict(x_te_f)
-                    )
-                    pout = (
-                        RidgeCV(alphas=[1.0, 10.0, 100.0], cv=3)
-                        .fit(x_tr_f, ctok_mat[u_tr, pid])
-                        .predict(x_te_f)
-                    )
+                    pin = RidgeCV(alphas=[1.0, 10.0, 100.0], cv=3).fit(x_tr_f, ptok_mat[u_tr, pid]).predict(x_te_f)
+                    pout = RidgeCV(alphas=[1.0, 10.0, 100.0], cv=3).fit(x_tr_f, ctok_mat[u_tr, pid]).predict(x_te_f)
                     out_w[:, pid] = pin + float(gamma) * pout
             else:
-                out_q[:, pid], _ = _fit_hybrid_regressor_pair(
-                    x_tr_f, x_tr_s, yq, x_te_f, x_te_s, seed=seed, learner=learner
+                out_q[:, pid], _ = fit_hybrid_regressor_pair(
+                    x_tr_f, x_tr_s, yq, x_te_f, x_te_s, seed=seed, learner=learner, n_jobs=n_jobs
                 )
                 if use_static_cost:
                     out_w[:, pid] = float(np.mean(w_mat[u_tr, pid]))
                 elif abs(gamma - 1.0) < 1e-9:
-                    out_w[:, pid], _ = _fit_hybrid_regressor_pair(
-                        x_tr_f, x_tr_s, w_mat[u_tr, pid], x_te_f, x_te_s, seed=seed, learner=learner
+                    out_w[:, pid], _ = fit_hybrid_regressor_pair(
+                        x_tr_f, x_tr_s, w_mat[u_tr, pid], x_te_f, x_te_s, seed=seed, learner=learner, n_jobs=n_jobs
                     )
                 else:
-                    pin, _ = _fit_hybrid_regressor_pair(
-                        x_tr_f, x_tr_s, ptok_mat[u_tr, pid], x_te_f, x_te_s, seed=seed, learner=learner
+                    pin, _ = fit_hybrid_regressor_pair(
+                        x_tr_f, x_tr_s, ptok_mat[u_tr, pid], x_te_f, x_te_s, seed=seed, learner=learner, n_jobs=n_jobs
                     )
-                    pout, _ = _fit_hybrid_regressor_pair(
-                        x_tr_f, x_tr_s, ctok_mat[u_tr, pid], x_te_f, x_te_s, seed=seed, learner=learner
+                    pout, _ = fit_hybrid_regressor_pair(
+                        x_tr_f, x_tr_s, ctok_mat[u_tr, pid], x_te_f, x_te_s, seed=seed, learner=learner, n_jobs=n_jobs
                     )
                     out_w[:, pid] = pin + float(gamma) * pout
 
@@ -621,7 +499,7 @@ def calibrate_nested_target_savings_multi(
     f1_frac: np.ndarray,
     ptok_mat: np.ndarray,
     ctok_mat: np.ndarray,
-    target_savings_pcts: List[float],
+    target_savings_pcts: Sequence[float],
     precomputed_outer_oof: Dict,
     is_sparse: bool = False,
     learner: str = "hybrid",
@@ -631,12 +509,14 @@ def calibrate_nested_target_savings_multi(
     n_inner: int = 3,
     eta_grid: Optional[np.ndarray] = None,
     outer_splits: Optional[List[Tuple[np.ndarray, np.ndarray]]] = None,
+    n_jobs: int = 1,
+    inner_cache: Optional[List[Dict]] = None,
 ) -> Dict[Tuple[str, float], Dict]:
-    """Fast mathematically identical nested calibration across multiple (cost_mode, tau) pairs.
+    """Fast mathematically identical nested calibration across multiple ``(cost_mode, tau)`` pairs.
 
-    Reuses precomputed outer-fold OOF predictions (strictly trained on each outer fold's u_tr)
-    and fits inner-3-fold models ONCE per outer fold, sweeping all targets and cost modes via
-    vectorized numpy operations.
+    Optionally accepts/populates ``inner_cache`` (list of per-outer-fold inner OOF dicts) so
+    static-cost ablations sharing the same outer feature matrix reuse inner predictions with
+    zero redundant refitting.
     """
     if eta_grid is None:
         eta_grid = np.round(np.arange(0.0, 1.002, 0.002), 6)
@@ -668,18 +548,25 @@ def calibrate_nested_target_savings_multi(
     }
 
     for f_idx, (u_tr, u_te) in enumerate(splits):
-        inner_res = fit_predict_oof_unified_decoupled(
-            x_feat[u_tr],
-            eval_y[u_tr],
-            f1_frac[u_tr],
-            ptok_mat[u_tr],
-            ctok_mat[u_tr],
-            is_sparse=is_sparse,
-            learner=learner,
-            seed=seed + 100 + f_idx,
-            n_splits=n_inner,
-            fit_split_in_out=False,
-        )
+        if inner_cache is not None and f_idx < len(inner_cache):
+            inner_res = inner_cache[f_idx]
+        else:
+            inner_res = fit_predict_oof_decoupled(
+                x_feat[u_tr],
+                eval_y[u_tr],
+                f1_frac[u_tr],
+                ptok_mat[u_tr],
+                ctok_mat[u_tr],
+                is_sparse=is_sparse,
+                learner=learner,
+                seed=seed + 100 + f_idx,
+                n_splits=n_inner,
+                fit_split_in_out=False,
+                n_jobs=n_jobs,
+            )
+            if inner_cache is not None:
+                inner_cache.append(inner_res)
+
         in_q = inner_res["pred_q"]
         in_w_hat = inner_res["pred_w1_static"] if use_static_cost else inner_res["pred_w1"]
         in_w_norm = (

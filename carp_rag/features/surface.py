@@ -1,12 +1,12 @@
-"""Basic surface length and punctuation count descriptors (zero heuristic regexes)."""
+"""Basic 4-D query surface length and punctuation counts (no keyword regexes)."""
 
 from typing import List
 
 import numpy as np
 
 
-def extract_basic_surface_counts(queries: List[str]) -> np.ndarray:
-    """Compute 4 basic query surface statistics without keyword or phrase regexes."""
+def extract_surface_features(queries: List[str]) -> np.ndarray:
+    """Compute [word_count, char_count, avg_word_len, punct_clauses] per query."""
     rows = []
     for query in queries:
         words = query.split()

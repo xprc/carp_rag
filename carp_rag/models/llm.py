@@ -1,5 +1,6 @@
 """LLM inference wrapper supporting Qwen 3.5, Gemma 4 / Gemma 3, and Llama models."""
 
+import gc
 import re
 from typing import Dict, List, Optional, Tuple
 
@@ -272,3 +273,24 @@ class LLMGenerator:
                 ans = self._decode_and_clean(new_ids)
                 results.append((ans, pt, int(len(new_ids))))
         return results
+
+    def close(self) -> None:
+        """Release vLLM or Transformers GPU memory cleanly before subsequent GPU stages."""
+        if hasattr(self, "llm"):
+            try:
+                engine = getattr(self.llm, "llm_engine", None)
+                if engine is not None and hasattr(engine, "shutdown"):
+                    engine.shutdown()
+            except Exception:
+                pass
+            del self.llm
+        if hasattr(self, "model"):
+            del self.model
+        gc.collect()
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
