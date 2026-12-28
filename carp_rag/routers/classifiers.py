@@ -19,6 +19,33 @@ from carp_rag.config import (
 from carp_rag.features.meta_oof import compute_dense_oof_probs, compute_lexical_oof_probs
 
 
+def fit_lgbm_early_stop(
+    x_tr: np.ndarray,
+    y_tr: np.ndarray,
+    x_val: np.ndarray,
+    y_val: np.ndarray,
+    seed: int = 2026,
+) -> lgb.LGBMClassifier:
+    """Fit an early-stopped LightGBM multi-class classifier on (x_tr, y_tr)."""
+    clf = lgb.LGBMClassifier(
+        n_estimators=1000,
+        learning_rate=0.03,
+        num_leaves=31,
+        min_child_samples=20,
+        colsample_bytree=0.8,
+        subsample=0.8,
+        random_state=seed,
+        verbose=-1,
+    )
+    clf.fit(
+        x_tr,
+        y_tr,
+        eval_set=[(x_val, y_val)],
+        callbacks=[lgb.early_stopping(50, verbose=False)],
+    )
+    return clf
+
+
 def train_val_tune_lgbm(
     x_tr: np.ndarray,
     y_tr: np.ndarray,

@@ -1,0 +1,77 @@
+{
+  "llm": "Qwen3.5-9B",
+  "query_pos_in_1546": 5,
+  "global_idx": 25,
+  "domain": "musique",
+  "true_type": "multi_hop",
+  "question": "What record label did the person who is part of The Bruce Lee Band start?",
+  "gold_answer": "Asian Man Records",
+  "outer_fold_id": 0,
+  "fold_train_D1_m3_mean_tokens": 1944.5793,
+  "eta": 0.1,
+  "gamma": 1,
+  "probe_k3_signals": {
+    "C1": 0.3924,
+    "B5": 0.3924,
+    "G5": 0.2213,
+    "kappa_08": 2.0
+  },
+  "realized_raw_f1_100": [
+    0.0,
+    100.0,
+    5.94
+  ],
+  "realized_q_0_1": [
+    0.0,
+    1.0,
+    0.0594
+  ],
+  "realized_ans_recall_100": [
+    0.0,
+    100.0,
+    100.0
+  ],
+  "realized_prefill_tokens": [
+    283,
+    551,
+    1158
+  ],
+  "realized_decode_tokens": [
+    3,
+    23,
+    146
+  ],
+  "realized_total_tokens": [
+    286,
+    574,
+    1304
+  ],
+  "pred_q_hat_0_1": [
+    0.236459,
+    0.232824,
+    0.030722
+  ],
+  "pred_W1_hat_tokens": [
+    454.7,
+    742.99,
+    1700.93
+  ],
+  "pred_W1_norm": [
+    0.233827,
+    0.382085,
+    0.874702
+  ],
+  "penalty_term_eta_W_norm": [
+    0.023383,
+    0.038208,
+    0.08747
+  ],
+  "net_utility_score": [
+    0.213076,
+    0.194616,
+    -0.056748
+  ],
+  "selected_pipeline_idx": 0,
+  "selected_pipeline_name": "m1",
+  "hand_check_verified": true
+}

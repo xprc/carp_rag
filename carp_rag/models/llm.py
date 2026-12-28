@@ -79,8 +79,8 @@ class LLMGenerator:
         self,
         model_name: str = "Qwen/Qwen3.5-9B",
         use_vllm: bool = True,
-        gpu_memory_utilization: float = 0.85,
-        max_model_len: int = 8192,
+        gpu_memory_utilization: float = 0.93,
+        max_model_len: int = 6144,
     ) -> None:
         from transformers import AutoTokenizer
 
@@ -115,23 +115,60 @@ class LLMGenerator:
                     "trust_remote_code": True,
                     "enforce_eager": True,
                 }
-                attempts = []
-                if mm_limits:
-                    attempts.append({**base_kwargs, "limit_mm_per_prompt": mm_limits})
-                    if "audio" in mm_limits and "image" in mm_limits:
-                        attempts.append({**base_kwargs, "limit_mm_per_prompt": {"image": 0}})
-                attempts.append(base_kwargs)
+                first_kwargs = (
+                    {**base_kwargs, "limit_mm_per_prompt": mm_limits}
+                    if mm_limits
+                    else base_kwargs
+                )
 
-                last_exc: Optional[Exception] = None
-                for init_kwargs in attempts:
-                    try:
-                        self.llm = LLM(**init_kwargs)
-                        last_exc = None
-                        break
-                    except Exception as exc:
-                        last_exc = exc
-                if last_exc is not None:
-                    raise last_exc
+                try:
+                    self.llm = LLM(**first_kwargs)
+                except Exception as exc:
+                    err_low = str(exc).lower()
+                    is_mm_compat_err = isinstance(exc, TypeError) or any(
+                        k in err_low for k in ("limit_mm_per_prompt", "modality", "audio")
+                    )
+                    if is_mm_compat_err and mm_limits:
+                        fallback_list = []
+                        if "audio" in mm_limits and "image" in mm_limits:
+                            fallback_list.append(
+                                {**base_kwargs, "limit_mm_per_prompt": {"image": 0}}
+                            )
+                        fallback_list.append(base_kwargs)
+                        last_exc: Optional[Exception] = exc
+                        for fb_kwargs in fallback_list:
+                            try:
+                                self.llm = LLM(**fb_kwargs)
+                                last_exc = None
+                                break
+                            except Exception as exc2:
+                                last_exc = exc2
+                        if last_exc is not None:
+                            raise last_exc
+                    elif any(
+                        k in err_low
+                        for k in (
+                            "kv cache",
+                            "gpu_memory_utilization",
+                            "engine core",
+                            "free memory",
+                            "available kv cache",
+                        )
+                    ) and (gpu_memory_utilization < 0.95 or max_model_len > 4096):
+                        retry_mem = max(gpu_memory_utilization, 0.95)
+                        retry_len = min(max_model_len, 4096)
+                        print(
+                            f"vLLM KV cache tight at gpu_mem_util={gpu_memory_utilization}, "
+                            f"retrying once with gpu_mem_util={retry_mem}, max_model_len={retry_len}..."
+                        )
+                        retry_kwargs = {
+                            **first_kwargs,
+                            "gpu_memory_utilization": retry_mem,
+                            "max_model_len": retry_len,
+                        }
+                        self.llm = LLM(**retry_kwargs)
+                    else:
+                        raise
 
                 self.SamplingParams = SamplingParams
                 self.use_vllm = True

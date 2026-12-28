@@ -221,3 +221,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# CARP-RAG local datasets, large raw generations, and temporary checkpoints
+data/
+outputs/raw_gens_*.json
+outputs/_rev_ckpt_*.pkl
+outputs/figures_pdf/
+outputs/figures_png/

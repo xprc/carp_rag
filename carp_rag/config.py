@@ -130,8 +130,11 @@ class ExperimentConfig:
     embedder: str = "BAAI/bge-m3"
     llm: str = "Qwen/Qwen3.5-9B"
     no_vllm: bool = False
-    gpu_mem_util: float = 0.85
-    max_model_len: int = 8192
+    gpu_mem_util: float = 0.93
+    max_model_len: int = 6144
     data_dir: str = os.path.join(PROJECT_ROOT, "data")
     out_dir: str = os.path.join(PROJECT_ROOT, "outputs")
     seed: int = 2026
+    m1_retrieval: str = "dense"
+    subset_size: int = 0
+    policy_decisions_json: str = ""
