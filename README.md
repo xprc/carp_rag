@@ -14,8 +14,8 @@ Official implementation of **CARP-RAG**, a zero-GPU pre-generation routing frame
 Open [`notebooks/reproduce_all.ipynb`](notebooks/reproduce_all.ipynb) and run cells top-to-bottom to reproduce **every CPU and GPU experiment in the paper** step by step:
 
 1. **Step 0 — Conflict-Free Isolated Virtualenv Setup**: Automatically creates an isolated environment (`/content/carp_venv` on Colab via `uv` or `venv`) and verifies `pip check` exits `0`. This completely avoids Google Colab's global dependency conflicts between `vllm>=0.34.0` and Colab's preinstalled packages (`google-adk`, `cuml-cu13`, `cudf-cu13`, `bigframes`, `numba-cuda`, `datasets 5.0.1`, `ipython 7.34.0`) with **zero runtime restarts**.
-2. **Step 1 — Auth & Unit Tests**: Loads `HF_TOKEN` (needed only for gated `google/gemma-4-12b-it`) and runs `tests/test_carp_rag.py` (`16/16` unit tests).
-3. **Step 2 — CPU-Only Stage I + E0 + E5-A Verification**: Downloads `Junjie-Wang/RAGRouter-Bench` (7,727 queries, 68,690 passages) and runs `python -m carp_rag reproduce --stage1-only`.
+2. **Step 1 — Auth & Unit Tests**: Loads `HF_TOKEN` (needed only for gated `google/gemma-4-12b-it`) and runs `tests/test_carp_rag.py` (`17/17` unit tests).
+3. **Step 2 — CPU-Only Stage I + E0 + E5-A Verification**: Downloads `Chaplain0908/RAGRouter` (7,727 queries, 68,690 passages) and runs `python -m carp_rag reproduce --stage1-only`.
 4. **Steps 3–4 (GPU) — Workflow Profiling**: Generates `outputs/raw_gens_Qwen3.5-9B.json.gz`, `outputs/raw_gens_gemma-4-12b-it.json.gz`, and measured `profile_meta_*.json` timers via `BAAI/bge-m3` + `vLLM` (with automatic BGE-M3 CPU offloading to prevent CUDA OOM).
 5. **Step 5 (GPU / Cached) — Optional 71-D Dense-Enhanced Track**: Runs `python -m carp_rag dense-track` for the Appendix C / Table 1 footnote 71-D track (`Dense-MLP`, `CARP-RAG 71-D`).
 6. **Step 6 (CPU) — Full Paper Reproduction**: Runs `python -m carp_rag reproduce` to generate `outputs/paper_results.json`, `outputs/paper_tables.md`, `outputs/traceability_ledger.json`, `outputs/worked_numerical_example.json`, `outputs/e6_policy_decisions.json`, and all 4 figures (`outputs/figures/carp_fig{1..4}.{pdf,png}`).
@@ -137,7 +137,7 @@ carp_rag/
 ├── outputs/
 │   └── .gitkeep                # Empty in git; populated locally when you run experiments
 ├── tests/
-│   └── test_carp_rag.py        # Unit test suite (16 tests)
+│   └── test_carp_rag.py        # Unit test suite (17 tests)
 ├── pyproject.toml              # Package metadata & console entrypoint (`carp-rag`)
 ├── requirements.txt            # Verified minimal CPU dependencies (numpy<2.4 for vLLM parity)
 ├── requirements-gpu.txt        # Verified minimal CUDA dependencies (vLLM + Transformers + Accelerate)

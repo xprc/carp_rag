@@ -19,7 +19,7 @@ pip install --no-deps -e .
 pip install -r requirements-gpu.txt
 pip install --no-deps -e .
 
-# Verify zero dependency conflicts and run all 16 unit tests:
+# Verify zero dependency conflicts and run all 17 unit tests:
 pip check
 python -m unittest discover -s tests -v
 ```
@@ -60,7 +60,7 @@ Every experiment reported in the current paper maps cleanly to a single command 
 - **Fixed seed (`--seed 2026`)**: Controls the stratified 60/20/20 split (`4,635 / 1,546 / 1,546`), Stage-I lexical OOF folds, LightGBM/Ridge/RF/MLP models, Stage-II outer-5 / inner-3 nested folds, paired bootstraps (`10,000` resamples), and E5-A counterfactual sampling.
 - **Greedy LLM decoding**: `LLMGenerator` uses `temperature=0.0` (`vLLM`) and disables implicit reasoning chains (`enable_thinking=False`, `reasoning_effort="off"`, with regex cleanup for `<think>` and Gemma 4 `<|channel>thought...<channel|>` blocks).
 - **CUDA VRAM safety**: `profile_backbone`, `run_e4_uniform_format`, `run_e5a_gpu_generation`, and `run_e6_live_serving_benchmark` all offload `BAAI/bge-m3` to CPU (or free it) before initializing `vLLM`, and call `llm.close()` to tear down GPU memory cleanly before semantic similarity scoring or subsequent steps.
-- **HuggingFace Gated Models**: `google/gemma-4-12b-it` requires accepting the model license on HuggingFace and exporting `HF_TOKEN`. `Qwen/Qwen3.5-9B`, `BAAI/bge-m3`, and `Junjie-Wang/RAGRouter-Bench` are public.
+- **HuggingFace Gated Models**: `google/gemma-4-12b-it` requires accepting the model license on HuggingFace and exporting `HF_TOKEN`. `Qwen/Qwen3.5-9B`, `BAAI/bge-m3`, and `Chaplain0908/RAGRouter` are public.
 - **Measured Timers**: `profile_backbone` records hardware-specific batch-amortized generation timers to `outputs/profile_meta_<tag>.json`, which `python -m carp_rag reproduce` reads dynamically (falling back to the paper's RTX 5090 timers if no metadata file is present).
 
 ---

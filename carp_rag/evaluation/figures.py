@@ -1,9 +1,12 @@
 """Generate all four ACL publication figures (PDF + PNG) strictly from outputs/paper_results.json."""
 
 import json
+import os
 from pathlib import Path
 from typing import Dict, List
 
+# Override notebook-inherited backends (e.g., Colab's matplotlib_inline) before importing matplotlib.
+os.environ["MPLBACKEND"] = "Agg"
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt

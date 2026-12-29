@@ -5,7 +5,7 @@ import os
 from typing import Dict, List, Tuple
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATASET_REPO = "Junjie-Wang/RAGRouter-Bench"
+DATASET_REPO = "Chaplain0908/RAGRouter"
 
 DOMAINS: List[str] = [
     "musique",

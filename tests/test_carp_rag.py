@@ -300,6 +300,20 @@ class TestIOAndCLI(unittest.TestCase):
             self.assertIn("python -m carp_rag profile", str(ctx.exception))
             self.assertIn("--stage1-only", str(ctx.exception))
 
+    def test_colab_mplbackend_env_does_not_break_import(self) -> None:
+        import subprocess
+        import sys
+
+        env = os.environ.copy()
+        env["MPLBACKEND"] = "module://matplotlib_inline.backend_inline"
+        res = subprocess.run(
+            [sys.executable, "-c", "import carp_rag.cli; import carp_rag.evaluation.figures"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+
     def test_cli_subcommands_parse(self) -> None:
         parser = build_parser()
         args_rep = parser.parse_args(["reproduce", "--stage1-only"])
